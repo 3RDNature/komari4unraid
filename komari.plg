@@ -1,0 +1,226 @@
+<?xml version='1.0' standalone='yes'?>
+<!DOCTYPE PLUGIN [
+  <!ENTITY name      "KomariAgent4Unraid">
+  <!ENTITY author    "3RDNature">
+  <!ENTITY version   "2026.02.11">
+  <!ENTITY launch    "Settings/komari">
+  <!ENTITY pluginURL "https://raw.githubusercontent.com/3RDNature/komari4unraid/main/komari4unraid.plg">
+  <!ENTITY sourceURL "https://github.com/komari-monitor/komari-agent/releases/latest/download/komari-agent-linux-amd64">
+]>
+
+<PLUGIN  name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&pluginURL;" icon="komari.png" min="6.9.0">
+
+<CHANGES>
+###2026.02.11
+- Initial release
+- Support for x86_64 agent
+- Basic settings GUI
+</CHANGES>
+
+<!-- The binary file -->
+<FILE Name="/boot/config/plugins/&name;/komari-agent">
+<URL>&sourceURL;</URL>
+</FILE>
+
+<!-- The rc script -->
+<FILE Name="/etc/rc.d/rc.&name;" Mode="0755">
+<INLINE>
+#!/bin/bash
+
+CONF="/boot/config/plugins/komari/komari.cfg"
+BIN="/usr/local/bin/komari-agent"
+PIDFILE="/var/run/komari.pid"
+
+get_config() {
+  if [ -f "$CONF" ]; then
+    source "$CONF"
+  fi
+}
+
+start() {
+  get_config
+  if [ "$SERVICE" != "enable" ]; then
+    echo "Komari agent is disabled."
+    return
+  fi
+  
+  if [ -z "$SERVER_URL" ] || [ -z "$TOKEN" ]; then
+    echo "Komari agent is not configured."
+    return
+  fi
+
+  if [ -f "$PIDFILE" ]; then
+    if ps -p $(cat "$PIDFILE") > /dev/null; then
+      echo "Komari agent is already running."
+      return
+    else
+      rm "$PIDFILE"
+    fi
+  fi
+
+  echo "Starting Komari agent..."
+  nohup "$BIN" -e "$SERVER_URL" -t "$TOKEN" > /dev/null 2>&1 &
+  echo $! > "$PIDFILE"
+}
+
+stop() {
+  if [ -f "$PIDFILE" ]; then
+    echo "Stopping Komari agent..."
+    kill $(cat "$PIDFILE")
+    rm "$PIDFILE"
+  else
+    echo "Komari agent is not running."
+    pkill -f "komari-agent"
+  fi
+}
+
+status() {
+  if [ -f "$PIDFILE" ]; then
+    if ps -p $(cat "$PIDFILE") > /dev/null; then
+      echo "running"
+      return
+    fi
+  fi
+  echo "stopped"
+}
+
+case "$1" in
+  'start')
+    start
+    ;;
+  'stop')
+    stop
+    ;;
+  'restart')
+    stop
+    sleep 2
+    start
+    ;;
+  'status')
+    status
+    ;;
+  *)
+    echo "Usage: $0 {start|stop|restart|status}"
+esac
+</INLINE>
+</FILE>
+
+<!-- The page file -->
+<FILE Name="/usr/local/emhttp/plugins/&name;/&name;.page">
+<INLINE>
+Menu="Settings"
+Title="Komari Agent"
+Icon="komari.png"
+---
+&lt;?php
+$plugin_name = "komari";
+$config_path = "/boot/config/plugins/" . $plugin_name . "/" . $plugin_name . ".cfg";
+
+// Load configuration
+$config = [];
+if (file_exists($config_path)) {
+    $config = parse_ini_file($config_path);
+}
+
+// Defaults
+$service = isset($config['SERVICE']) ? $config['SERVICE'] : 'disable';
+$server_url = isset($config['SERVER_URL']) ? $config['SERVER_URL'] : '';
+$token = isset($config['TOKEN']) ? $config['TOKEN'] : '';
+
+// Handle form submission
+if (isset($_POST['change_settings'])) {
+    $service = $_POST['service'];
+    $server_url = $_POST['server_url'];
+    $token = $_POST['token'];
+
+    $new_config = "SERVICE=\"$service\"\n";
+    $new_config .= "SERVER_URL=\"$server_url\"\n";
+    $new_config .= "TOKEN=\"$token\"\n";
+
+    if (!is_dir(dirname($config_path))) {
+        mkdir(dirname($config_path), 0777, true);
+    }
+    file_put_contents($config_path, $new_config);
+
+    // Apply settings
+    if ($service == 'enable') {
+        exec("/etc/rc.d/rc.komari restart");
+    } else {
+        exec("/etc/rc.d/rc.komari stop");
+    }
+    
+    // Refresh page to show updated status
+    header("Location: " . $_SERVER['REQUEST_URI']);
+    exit;
+}
+
+$status = shell_exec("/etc/rc.d/rc.komari status");
+$status_label = (trim($status) == "running") ? "&lt;span style='color:green;'&gt;Running&lt;/span&gt;" : "&lt;span style='color:red;'&gt;Stopped&lt;/span&gt;";
+?&gt;
+
+&lt;form markdown="1" method="POST" action="&lt;?=$_SERVER['REQUEST_URI']?&gt;"&gt;
+&lt;input type="hidden" name="change_settings" value="1"&gt;
+
+# Komari Agent Settings
+
+Status: **&lt;?=$status_label?&gt;**
+
+Enable Service:
+: &lt;select name="service" size="1"&gt;
+    &lt;?=mk_option($service, "disable", "No")?&gt;
+    &lt;?=mk_option($service, "enable", "Yes")?&gt;
+  &lt;/select&gt;
+
+Server URL:
+: &lt;input type="text" name="server_url" value="&lt;?=$server_url?&gt;" placeholder="https://komari.yourdomain.com"&gt;
+(The address of your Komari server)
+
+Token:
+: &lt;input type="password" name="token" value="&lt;?=$token?&gt;" placeholder="your_token_here"&gt;
+(The token from your Komari server)
+
+&nbsp;
+: &lt;input type="submit" value="Apply"&gt;
+&lt;/form&gt;
+</INLINE>
+</FILE>
+
+<!-- Installation script -->
+<FILE Run="/bin/bash">
+<INLINE>
+# Link the binary to /usr/local/bin
+ln -sf /boot/config/plugins/&name;/komari-agent /usr/local/bin/komari-agent
+chmod +x /usr/local/bin/komari-agent
+
+# Start the service if enabled
+/etc/rc.d/rc.&name; start
+
+echo ""
+echo "-----------------------------------------------------------"
+echo " &name; has been installed."
+echo " Version: &version;"
+echo "-----------------------------------------------------------"
+echo ""
+</INLINE>
+</FILE>
+
+<!-- Uninstallation script -->
+<FILE Method="remove">
+<INLINE>
+# Stop the service
+/etc/rc.d/rc.&name; stop
+
+# Remove files
+rm -rf /usr/local/emhttp/plugins/&name;
+rm -f /etc/rc.d/rc.&name;
+rm -f /usr/local/bin/komari-agent
+
+echo ""
+echo "-----------------------------------------------------------"
+echo " &name; has been removed."
+echo "-----------------------------------------------------------"
+echo ""
+</INLINE>
+</FILE>
+
+</PLUGIN>
